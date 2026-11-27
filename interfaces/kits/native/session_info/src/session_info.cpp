@@ -628,7 +628,7 @@ SessionInfo* SessionInfo::ReadParcelFour(SessionInfo* info, Parcel& parcel)
         ABILITYBASE_LOGE("ReadParcelFour: null info");
         return nullptr;
     }
-    int32_t windowSceneId = -1;
+    int32_t windowSceneId = 0;
     if (!parcel.ReadInt32(windowSceneId)) {
         ABILITYBASE_LOGE("Read window scene id failed");
         return nullptr;

@@ -1001,12 +1001,12 @@ HWTEST_F(SessionInfoTest, SessionInfo_RoundTripWindowSceneId_001, TestSize.Level
 HWTEST_F(SessionInfoTest, SessionInfo_RoundTripWindowSceneIdDefault_001, TestSize.Level1)
 {
     SessionInfo src;
-    EXPECT_EQ(src.windowSceneId, -1);
+    EXPECT_EQ(src.windowSceneId, 0);
     Parcel parcel;
     ASSERT_TRUE(src.Marshalling(parcel));
     SessionInfo* dst = SessionInfo::Unmarshalling(parcel);
     ASSERT_NE(dst, nullptr);
-    EXPECT_EQ(dst->windowSceneId, -1);
+    EXPECT_EQ(dst->windowSceneId, 0);
     delete dst;
 }
 } // namespace AAFwk

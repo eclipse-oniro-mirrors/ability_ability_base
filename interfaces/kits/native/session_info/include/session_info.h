@@ -130,7 +130,7 @@ public:
     bool nativeHideWindow = false;
     std::string brandColorStr = "";
     int32_t callerPersistentId = 0;
-    int32_t windowSceneId = -1;
+    int32_t windowSceneId = 0;
     OriginalCallerInfo originalCallerInfo {};
 
 private:
