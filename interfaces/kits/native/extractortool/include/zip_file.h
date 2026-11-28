@@ -140,15 +140,49 @@ struct __attribute__((packed)) DataDesc {
     uint32_t uncompressedSize = 0;
 };
 
+struct __attribute__((packed)) Zip64EndLocator {
+    uint32_t signature = 0;
+    uint32_t startDisk = 0;
+    uint64_t endDirOffset = 0;
+    uint32_t diskCount = 0;
+};
+
+struct __attribute__((packed)) Zip64EndDir {
+    uint32_t signature = 0;
+    uint64_t recordSize = 0;
+    uint16_t versionMade = 0;
+    uint16_t versionNeeded = 0;
+    uint32_t numDisk = 0;
+    uint32_t startDiskOfCentralDir = 0;
+    uint64_t totalEntriesInThisDisk = 0;
+    uint64_t totalEntries = 0;
+    uint64_t sizeOfCentralDir = 0;
+    uint64_t offset = 0;
+};
+
+struct __attribute__((packed)) Zip64DataDesc {
+    uint32_t signature = 0;
+    uint32_t crc = 0;
+    uint64_t compressedSize = 0;
+    uint64_t uncompressedSize = 0;
+};
+
+struct CentralDirectoryInfo {
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    uint64_t entryCount = 0;
+};
+
 struct ZipEntry {
     ZipEntry() = default;
     explicit ZipEntry(const CentralDirEntry &centralEntry);
     ~ZipEntry() = default;  // for CodeDEX warning
 
     uint16_t compressionMethod = 0;
-    uint32_t uncompressedSize = 0;
-    uint32_t compressedSize = 0;
-    uint32_t localHeaderOffset = 0;
+    uint64_t uncompressedSize = 0;
+    uint64_t compressedSize = 0;
+    uint64_t localHeaderOffset = 0;
+    bool usesZip64Size = false;
     uint32_t crc = 0;
     uint16_t flags = 0;
     uint16_t modifiedTime = 0;
@@ -214,7 +248,7 @@ public:
      * @return Returns true if the ZipEntry is successfully finded; returns false otherwise.
      */
     bool GetEntry(const std::string &entryName, ZipEntry &resultEntry) const;
-    bool GetDataOffsetRelative(const ZipEntry &zipEntry, ZipPos &offset, uint32_t &length) const;
+    bool GetDataOffsetRelative(const ZipEntry &zipEntry, ZipPos &offset, uint64_t &length) const;
     bool ExtractFileFromMMap(const std::string &file, void *mmapDataPtr,
         std::unique_ptr<uint8_t[]> &dataPtr, size_t &len) const;
 
@@ -225,9 +259,18 @@ public:
     bool UseDirCache() const;
     void SetAutoCloseFd(bool autoClose);
     ConsistencyResult IsEntryDataConsistent(const std::string &fileName) const;
-    bool ReadLocalHeaderName(uint32_t offset, LocalHeader &header,
+    bool ReadLocalHeaderName(uint64_t offset, LocalHeader &header,
         std::string &name) const;
 private:
+    bool IsRangeValid(uint64_t offset, uint64_t length) const;
+    bool IsEntrySizeValid(const ZipEntry &zipEntry) const;
+    bool ReadAt(uint64_t offset, void *buffer, size_t length) const;
+    bool CheckZip64Locator(const Zip64EndLocator &locator, uint64_t locatorPos) const;
+    bool CheckZip64EndDir(const Zip64EndDir &zip64, uint64_t endDirOffset, uint64_t locatorPos) const;
+    bool MatchLegacyEndDir(const Zip64EndDir &zip64) const;
+    bool ParseZip64EndDirectory(uint64_t eocdPos, uint64_t &directoryEnd);
+    bool ReadLocalSizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
+        uint64_t &uncompressedSize, bool &usesZip64Size) const;
     /**
      * @brief Check the EndDir object.
      * @param endDir Indicates the EndDir object to check.
@@ -270,6 +313,8 @@ private:
      * @return Returns true if successfully checked; returns false otherwise.
      */
     bool CheckDataDesc(const ZipEntry &zipEntry, const LocalHeader &localHeader) const;
+    bool ReadDataDesc(const ZipEntry &zipEntry, uint64_t descPos, uint32_t &crc,
+        uint64_t &compressedSize, uint64_t &uncompressedSize) const;
     /**
      * @brief Check coherency LocalHeader object.
      * @param zipEntry Indicates the ZipEntry object.
@@ -283,7 +328,7 @@ private:
      * @param extraSize Indicates the extra size.
      * @return Returns true if successfully Seeked; returns false otherwise.
      */
-    size_t GetEntryStart(const ZipEntry &zipEntry, const uint16_t extraSize) const;
+    ZipPos GetEntryStart(const ZipEntry &zipEntry, const uint16_t extraSize) const;
     /**
      * @brief Init zlib stream.
      * @param zstream Indicates the obtained z_stream object.
@@ -295,7 +340,7 @@ private:
     bool CopyInflateOut(z_stream &zstream, size_t inflateLen, uint8_t** dstDataPtr,
         BytePtr bufOut, uint8_t &errorTimes) const;
     bool ReadZStreamFromMMap(const BytePtr &buffer, void* &dataPtr,
-        z_stream &zstream, uint32_t &remainCompressedSize) const;
+        z_stream &zstream, uint64_t &remainCompressedSize) const;
 
     std::shared_ptr<DirTreeNode> GetDirRoot();
     std::shared_ptr<DirTreeNode> MakeDirTree() const;
@@ -314,6 +359,7 @@ private:
     std::string pathName_;
     std::shared_ptr<ZipFileReader> zipFileReader_;
     EndDir endDir_;
+    CentralDirectoryInfo centralDirectory_;
     ZipEntryMap entriesMap_;
     std::mutex dirRootMutex_;
     std::shared_ptr<DirTreeNode> dirRoot_;

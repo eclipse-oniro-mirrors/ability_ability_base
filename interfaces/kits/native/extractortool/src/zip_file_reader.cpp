@@ -16,6 +16,7 @@
 #include "zip_file_reader.h"
 
 #include <memory>
+#include <cstdint>
 #include <sys/stat.h>
 
 #include "ability_base_log_wrapper.h"
@@ -58,7 +59,12 @@ size_t ZipFileReader::GetFileLen(const std::string &filePath)
 
     struct stat fileStat{};
     if (stat(filePath.c_str(), &fileStat) == 0) {
-        return fileStat.st_size;
+        if (fileStat.st_size < 0) {
+            ABILITYBASE_LOGE("invalid file size: %{public}llu, path: %{public}s",
+                static_cast<unsigned long long>(fileStat.st_size), filePath.c_str());
+            return 0;
+        }
+        return static_cast<size_t>(fileStat.st_size);
     }
 
     ABILITYBASE_LOGE("error: %{public}s : %{public}d", filePath.c_str(), errno);
