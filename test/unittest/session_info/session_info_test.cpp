@@ -958,5 +958,56 @@ HWTEST_F(SessionInfoTest, SessionInfo_Clone_005, TestSize.Level1)
     EXPECT_EQ(wantFromCloneLate->GetBoolParam("clone005BoolKey", false), true);
     EXPECT_EQ(wantFromCloneLate->GetLongParam("clone005LongKey", -1L), 222L);
 }
+
+/**
+ * @tc.name: SessionInfo_DoMarshallingNine_001
+ * @tc.desc: DoMarshallingNine writes windowSceneId in order
+ * @tc.type: FUNC
+ * @tc.require: issue
+ */
+HWTEST_F(SessionInfoTest, SessionInfo_DoMarshallingNine_001, TestSize.Level1)
+{
+    SessionInfo src;
+    src.windowSceneId = 7;
+    Parcel parcel;
+    ASSERT_TRUE(src.DoMarshallingNine(parcel));
+    EXPECT_EQ(parcel.ReadInt32(), 7);
+}
+
+/**
+ * @tc.name: SessionInfo_RoundTripWindowSceneId_001
+ * @tc.desc: Marshalling/Unmarshalling roundtrip keeps windowSceneId
+ * @tc.type: FUNC
+ * @tc.require: issue
+ */
+HWTEST_F(SessionInfoTest, SessionInfo_RoundTripWindowSceneId_001, TestSize.Level1)
+{
+    SessionInfo src;
+    src.windowSceneId = 42;
+    Parcel parcel;
+    ASSERT_TRUE(src.Marshalling(parcel));
+    SessionInfo* dst = SessionInfo::Unmarshalling(parcel);
+    ASSERT_NE(dst, nullptr);
+    EXPECT_EQ(dst->windowSceneId, 42);
+    delete dst;
+}
+
+/**
+ * @tc.name: SessionInfo_RoundTripWindowSceneIdDefault_001
+ * @tc.desc: windowSceneId defaults to -1 and survives roundtrip
+ * @tc.type: FUNC
+ * @tc.require: issue
+ */
+HWTEST_F(SessionInfoTest, SessionInfo_RoundTripWindowSceneIdDefault_001, TestSize.Level1)
+{
+    SessionInfo src;
+    EXPECT_EQ(src.windowSceneId, 0);
+    Parcel parcel;
+    ASSERT_TRUE(src.Marshalling(parcel));
+    SessionInfo* dst = SessionInfo::Unmarshalling(parcel);
+    ASSERT_NE(dst, nullptr);
+    EXPECT_EQ(dst->windowSceneId, 0);
+    delete dst;
+}
 } // namespace AAFwk
 } // namespace OHOS

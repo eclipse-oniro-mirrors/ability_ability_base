@@ -130,6 +130,7 @@ public:
     bool nativeHideWindow = false;
     std::string brandColorStr = "";
     int32_t callerPersistentId = 0;
+    int32_t windowSceneId = 0;
     OriginalCallerInfo originalCallerInfo {};
 
 private:
@@ -141,9 +142,11 @@ private:
     bool DoMarshallingSix(Parcel& parcel) const;
     bool DoMarshallingSeven(Parcel& parcel) const;
     bool DoMarshallingEight(Parcel& parcel) const;
+    bool DoMarshallingNine(Parcel& parcel) const;
     static SessionInfo* ReadParcelOne(SessionInfo* info, Parcel& parcel);
     static SessionInfo* ReadParcelTwo(SessionInfo* info, Parcel& parcel);
     static SessionInfo* ReadParcelThree(SessionInfo* info, Parcel& parcel);
+    static SessionInfo* ReadParcelFour(SessionInfo* info, Parcel& parcel);
 };
 
 } // namespace AAFwk
