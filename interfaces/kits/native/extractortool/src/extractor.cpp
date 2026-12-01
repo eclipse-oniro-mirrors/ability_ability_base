@@ -180,7 +180,7 @@ bool Extractor::UnzipData(std::unique_ptr<FileMapper> fileMapper,
     }
 
     if (!zipFile_.ExtractFileFromMMap(fileMapper->GetFileName(), fileMapper->GetDataPtr(), dataPtr, len)) {
-        ABILITYBASE_LOGE("ExtractFileFromMMap failed");
+        ABILITYBASE_LOGE("ExtractFileFromMMap failed: %{public}s", fileMapper->GetFileName().c_str());
         return false;
     }
     return true;
@@ -212,20 +212,20 @@ bool Extractor::GetFileInfo(const std::string &fileName, FileInfo &fileInfo) con
     std::string relativePath = GetRelativePath(fileName);
     ZipEntry zipEntry;
     if (!zipFile_.GetEntry(relativePath, zipEntry)) {
-        ABILITYBASE_LOGE("Get entry failed");
+        ABILITYBASE_LOGE("Get entry failed: %{public}s", relativePath.c_str());
         return false;
     }
 
     ZipPos offset = 0;
-    uint32_t length = 0;
+    uint64_t length = 0;
     if (!zipFile_.GetDataOffsetRelative(zipEntry, offset, length)) {
-        ABILITYBASE_LOGE("GetDataOffsetRelative failed");
+        ABILITYBASE_LOGE("GetDataOffsetRelative failed: %{public}s", relativePath.c_str());
         return false;
     }
 
     fileInfo.fileName = fileName;
-    fileInfo.offset = static_cast<uint32_t>(offset);
-    fileInfo.length = static_cast<uint32_t>(length);
+    fileInfo.offset = offset;
+    fileInfo.length = length;
     fileInfo.lastModTime = zipEntry.modifiedTime;
     fileInfo.lastModDate = zipEntry.modifiedDate;
     return true;

@@ -15,6 +15,7 @@
 
 #include "file_mapper.h"
 #include <memory>
+#include <unistd.h>
 #include <sys/mman.h>
 
 #include "ability_base_log_wrapper.h"
@@ -135,7 +136,7 @@ std::string FileMapper::GetFileName()
     return fileName_;
 }
 
-int32_t FileMapper::GetOffset()
+size_t FileMapper::GetOffset()
 {
     return offset_;
 }
