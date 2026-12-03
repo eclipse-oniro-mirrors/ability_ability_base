@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -140,6 +140,11 @@ struct __attribute__((packed)) DataDesc {
     uint32_t uncompressedSize = 0;
 };
 
+// Zip64 end of central directory locator: described in APPNOTE-6.3.4 (4.3.15)
+//    zip64 end of central dir locator signature  4 bytes  (0x07064b50)
+//    number of the disk with the zip64 EOCD      4 bytes
+//    relative offset of the zip64 EOCD record    8 bytes
+//    total number of disks                       4 bytes  20
 struct __attribute__((packed)) Zip64EndLocator {
     uint32_t signature = 0;
     uint32_t startDisk = 0;
@@ -147,6 +152,19 @@ struct __attribute__((packed)) Zip64EndLocator {
     uint32_t diskCount = 0;
 };
 
+// Zip64 end of central directory record: described in APPNOTE-6.3.4 (4.3.14)
+//    zip64 end of central dir signature      4 bytes  (0x06064b50)
+//    size of zip64 end of central dir record 8 bytes
+//    version made by                         2 bytes
+//    version needed to extract               2 bytes
+//    number of this disk                     4 bytes
+//    number of the disk with the start of
+//    the central directory                   4 bytes
+//    total number of entries on this disk    8 bytes
+//    total number of entries                 8 bytes
+//    size of the central directory           8 bytes
+//    offset of start of central directory    8 bytes  56
+// recordSize covers everything after the two leading fields (56 - 12 = 44).
 struct __attribute__((packed)) Zip64EndDir {
     uint32_t signature = 0;
     uint64_t recordSize = 0;
@@ -160,13 +178,9 @@ struct __attribute__((packed)) Zip64EndDir {
     uint64_t offset = 0;
 };
 
-struct __attribute__((packed)) Zip64DataDesc {
-    uint32_t signature = 0;
-    uint32_t crc = 0;
-    uint64_t compressedSize = 0;
-    uint64_t uncompressedSize = 0;
-};
-
+// Location and size of the central directory, as declared by EOCD or the zip64 end record.
+// The fields are kept 64-bit on purpose: they are validated after being assigned, so
+// truncating a declared value would let an oversized directory pass the checks.
 struct CentralDirectoryInfo {
     uint64_t offset = 0;
     uint64_t size = 0;
@@ -269,8 +283,10 @@ private:
     bool CheckZip64EndDir(const Zip64EndDir &zip64, uint64_t endDirOffset, uint64_t locatorPos) const;
     bool MatchLegacyEndDir(const Zip64EndDir &zip64) const;
     bool ParseZip64EndDirectory(uint64_t eocdPos, uint64_t &directoryEnd);
-    bool ReadLocalSizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
-        uint64_t &uncompressedSize, bool &usesZip64Size) const;
+    bool ResolveLocalSizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
+        uint64_t &uncompressedSize) const;
+    bool ReadLocalZip64Sizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
+        uint64_t &uncompressedSize) const;
     /**
      * @brief Check the EndDir object.
      * @param endDir Indicates the EndDir object to check.

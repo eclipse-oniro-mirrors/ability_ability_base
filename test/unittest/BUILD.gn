@@ -638,7 +638,10 @@ config("extractor_private_config") {
 
 ohos_unittest("extractor_test") {
   module_out_path = extractor_output_path
-  sources = [ "extractor/extractor_test.cpp" ]
+  sources = [
+    "extractor/extractor_test.cpp",
+    "extractor/extractor_test_helper.cpp",
+  ]
 
   configs = [ ":extractor_private_config" ]
 
