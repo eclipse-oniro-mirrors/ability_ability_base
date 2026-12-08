@@ -223,8 +223,10 @@ HWTEST_F(ViewDataTest, Unmarshalling_100, TestSize.Level1)
     std::shared_ptr<AAFwk::SessionInfo> sessioninfo = std::make_shared<AAFwk::SessionInfo>();
     EXPECT_TRUE(sessioninfo != nullptr);
     Parcel parcel;
+    EXPECT_TRUE(sessioninfo->Marshalling(parcel));
     auto ret = sessioninfo->Unmarshalling(parcel);
     EXPECT_NE(ret, nullptr);
+    delete ret;
 }
 
 /**
