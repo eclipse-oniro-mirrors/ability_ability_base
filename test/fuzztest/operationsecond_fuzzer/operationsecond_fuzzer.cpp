@@ -30,6 +30,25 @@ using namespace OHOS::AAFwk;
 namespace OHOS {
 namespace {
 constexpr size_t U32_AT_SIZE = 4;
+constexpr uint32_t BITS_PER_BYTE = 8;
+
+void ReadOperationWithFuzzedUriTag(const char* data, Operation &operation)
+{
+    // feed an attacker-controlled uri existence tag into ReadFromParcel
+    Parcel tagParcel;
+    (void)tagParcel.WriteString16(std::u16string());
+    (void)tagParcel.WriteString16(std::u16string());
+    (void)tagParcel.WriteString16(std::u16string());
+    (void)tagParcel.WriteString16(std::u16string());
+    (void)tagParcel.WriteStringVector(std::vector<std::string>());
+    (void)tagParcel.WriteUint32(U32_AT_SIZE);
+    uint32_t tag = 0;
+    for (size_t i = 0; i < U32_AT_SIZE; i++) {
+        tag = (tag << BITS_PER_BYTE) | static_cast<uint8_t>(data[i]);
+    }
+    (void)tagParcel.WriteInt32(static_cast<int32_t>(tag));
+    (void)operation.ReadFromParcel(tagParcel);
+}
 }
 bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
 {
@@ -75,6 +94,7 @@ bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
     operation->Unmarshalling(parcel);
     operation->GetUri(otherUri);
     operation->DumpInfo(size);
+    ReadOperationWithFuzzedUriTag(data, *operation);
     return true;
 }
 }

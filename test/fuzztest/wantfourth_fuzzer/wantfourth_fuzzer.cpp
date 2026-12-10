@@ -29,6 +29,8 @@ using namespace OHOS::AAFwk;
 namespace OHOS {
 namespace {
 constexpr size_t U32_AT_SIZE = 4;
+// minimum fuzz data size that carries the second u32 word
+constexpr size_t SECOND_U32_DATA_SIZE = U32_AT_SIZE + U32_AT_SIZE;
 }
 uint32_t GetU32Data(const char* ptr)
 {
@@ -62,6 +64,48 @@ bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
         delete wantPtr;
         wantPtr = nullptr;
     }
+    Parcel tagParcel;
+    // feed an attacker-controlled uri existence tag into ReadFromParcel
+    (void)tagParcel.WriteString16(std::u16string());
+    (void)tagParcel.WriteInt32(static_cast<int32_t>(GetU32Data(data)));
+    (void)want->ReadFromParcel(tagParcel);
+
+    Parcel entityParcel;
+    // feed attacker-controlled entity vector bytes into ReadFromParcel
+    (void)entityParcel.WriteString16(std::u16string());
+    (void)entityParcel.WriteInt32(-1);
+    (void)entityParcel.WriteInt32(1);
+    (void)entityParcel.WriteInt32(static_cast<int32_t>(GetU32Data(data)));
+    int32_t entityLength = static_cast<int32_t>(GetU32Data(data));
+    if (size >= SECOND_U32_DATA_SIZE) {
+        entityLength = static_cast<int32_t>(GetU32Data(data + U32_AT_SIZE));
+    }
+    (void)entityParcel.WriteInt32(entityLength);
+    (void)entityParcel.WriteBuffer(data, size);
+    (void)want->ReadFromParcel(entityParcel);
+
+    Parcel elementTagParcel;
+    // feed an attacker-controlled element existence tag into ReadFromParcel
+    (void)elementTagParcel.WriteString16(std::u16string());
+    (void)elementTagParcel.WriteInt32(-1);
+    (void)elementTagParcel.WriteInt32(-1);
+    (void)elementTagParcel.WriteUint32(0);
+    (void)elementTagParcel.WriteInt32(static_cast<int32_t>(GetU32Data(data)));
+    (void)want->ReadFromParcel(elementTagParcel);
+
+    Parcel parametersTagParcel;
+    // feed an attacker-controlled parameters existence tag into ReadFromParcel
+    (void)parametersTagParcel.WriteString16(std::u16string());
+    (void)parametersTagParcel.WriteInt32(-1);
+    (void)parametersTagParcel.WriteInt32(-1);
+    (void)parametersTagParcel.WriteUint32(0);
+    (void)parametersTagParcel.WriteInt32(-1);
+    uint32_t parametersTag = GetU32Data(data);
+    if (size >= SECOND_U32_DATA_SIZE) {
+        parametersTag = GetU32Data(data + U32_AT_SIZE);
+    }
+    (void)parametersTagParcel.WriteInt32(static_cast<int32_t>(parametersTag));
+    (void)want->ReadFromParcel(parametersTagParcel);
     return true;
 }
 }
