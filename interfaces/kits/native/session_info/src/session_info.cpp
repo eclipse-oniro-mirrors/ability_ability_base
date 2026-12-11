@@ -469,7 +469,11 @@ SessionInfo* SessionInfo::Unmarshalling(Parcel& parcel)
         info->parentToken = (static_cast<MessageParcel*>(&parcel))->ReadRemoteObject();
     }
     ReadParcelOne(info, parcel);
-    ReadParcelTwo(info, parcel);
+    if (ReadParcelTwo(info, parcel) == nullptr) {
+        ABILITYBASE_LOGE("Read parcel two failed");
+        delete info;
+        return nullptr;
+    }
     if (ReadParcelThree(info, parcel) == nullptr) {
         ABILITYBASE_LOGE("Read parcel three failed");
         delete info;
@@ -538,10 +542,12 @@ SessionInfo* SessionInfo::ReadParcelTwo(SessionInfo* info, Parcel& parcel)
 {
     info->startWindowOption.reset(parcel.ReadParcelable<StartWindowOption>());
     auto size = parcel.ReadInt32();
-    if (size <= MAX_SUPPOPRT_WINDOW_MODES_SIZE) {
-        for (int i = 0; i < size; i++) {
-            info->supportWindowModes.emplace_back(AppExecFwk::SupportWindowMode(parcel.ReadInt32()));
-        }
+    if (size < 0 || size > MAX_SUPPOPRT_WINDOW_MODES_SIZE) {
+        ABILITYBASE_LOGE("Read supportWindowModes size invalid: %{public}d", size);
+        return nullptr;
+    }
+    for (int i = 0; i < size; i++) {
+        info->supportWindowModes.emplace_back(AppExecFwk::SupportWindowMode(parcel.ReadInt32()));
     }
     info->isTargetPlugin = parcel.ReadBool();
     info->hostBundleName = parcel.ReadString();
