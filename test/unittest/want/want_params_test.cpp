@@ -1931,5 +1931,58 @@ HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_PublicReadFromParcel_1500, Functio
     ASSERT_NE(valueOut, nullptr);
     EXPECT_EQ(Integer::Unbox(valueOut), 7);
 }
+
+/**
+ * @tc.number: AaFwk_WantParams_Parcelable_1200
+ * @tc.name: UnmarshallingUnknownTypeFailClosed
+ * @tc.desc: unknown param type has no length prefix, its value bytes cannot be skipped;
+ *           unmarshalling must fail closed instead of desynchronizing the read cursor.
+ */
+HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_Parcelable_1200, Function | MediumTest | Level1)
+{
+    Parcel in;
+    in.WriteInt32(2);                          // size
+    in.WriteString16(u"first");                // key1
+    in.WriteInt32(999);                        // type1: unknown, no length prefix
+    in.WriteString16(u"second");               // key2
+    in.WriteInt32(WantParams::VALUE_TYPE_INT); // type2
+    in.WriteInt32(42);                         // value2
+
+    std::shared_ptr<WantParams> out(WantParams::Unmarshalling(in));
+    EXPECT_EQ(out, nullptr);
+}
+
+/**
+ * @tc.number: AaFwk_WantParams_Parcelable_1300
+ * @tc.name: MarshallingUnsupportedArrayFailClosed
+ * @tc.desc: an array with an unrecognized element type must fail marshalling; writing
+ *           nothing for it while size still counts the entry would desync the format.
+ */
+HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_Parcelable_1300, Function | MediumTest | Level1)
+{
+    AAFwk::InterfaceID unknownId = {};
+    unknownId.mData1 = 0xFFFFFFFF;
+    sptr<AAFwk::IArray> array = new (std::nothrow) AAFwk::Array(0, unknownId);
+    ASSERT_NE(array, nullptr);
+
+    WantParams wp;
+    wp.SetParam("param1", array);
+    Parcel out;
+    EXPECT_FALSE(wp.Marshalling(out));
+}
+
+/**
+ * @tc.number: AaFwk_WantParams_Parcelable_1400
+ * @tc.name: UnmarshallingTruncatedKeyFailClosed
+ * @tc.desc: a key that cannot be read must abort unmarshalling immediately.
+ */
+HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_Parcelable_1400, Function | MediumTest | Level1)
+{
+    Parcel in;
+    in.WriteInt32(1);                          // size, but no key/type/value bytes follow
+
+    std::shared_ptr<WantParams> out(WantParams::Unmarshalling(in));
+    EXPECT_EQ(out, nullptr);
+}
 }
 }

@@ -1360,7 +1360,8 @@ bool WantParams::WriteArrayToParcel(Parcel &parcel, IArray *ao, int depth) const
     } else if (Array::IsWantParamsArray(ao)) {
         return WriteArrayToParcelWantParams(parcel, ao, depth);
     } else {
-        return true;
+        ABILITYBASE_LOGE("unsupported array type, refuse to write");
+        return false;
     }
 }
 
@@ -1598,7 +1599,8 @@ bool WantParams::ReadArrayToParcel(Parcel &parcel, int type, sptr<IArray> &ao, i
         case VALUE_TYPE_WANTPARAMSARRAY:
             return ReadFromParcelArrayWantParams(parcel, ao, depth);
         default:
-            break;
+            ABILITYBASE_LOGE("unknown array type: %{public}d, fail closed", type);
+            return false;
     }
 
     return true;
@@ -2016,7 +2018,11 @@ bool WantParams::ReadFromParcel(Parcel &parcel, int depth)
         return false;
     }
     for (int32_t i = 0; i < size; i++) {
-        std::u16string key = parcel.ReadString16();
+        std::u16string key;
+        if (!parcel.ReadString16(key)) {
+            ABILITYBASE_LOGE("read key fail, i=%{public}d", i);
+            return false;
+        }
         int type;
         if (!parcel.ReadInt32(type)) {
             ABILITYBASE_LOGE("read type fail");
