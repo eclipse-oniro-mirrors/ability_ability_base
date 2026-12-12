@@ -252,6 +252,10 @@ bool Configuration::ReadFromParcel(Parcel &parcel)
     ABILITYBASE_LOGD("ReadFromParcel");
     int32_t defaultDisplayId = parcel.ReadInt32();
     int32_t configSize = parcel.ReadInt32();
+    if (configSize < 0 || configSize > CYCLE_LIMIT) {
+        ABILITYBASE_LOGE("invalid config size: %{public}d", configSize);
+        return false;
+    }
     std::vector<std::string> keys;
     std::vector<std::string> values;
     if (!parcel.ReadStringVector(&keys)) {
@@ -264,7 +268,7 @@ bool Configuration::ReadFromParcel(Parcel &parcel)
     }
     size_t keySize = keys.size();
     size_t valueSize = values.size();
-    if (keySize != valueSize || configSize != (int32_t)valueSize || configSize > CYCLE_LIMIT) {
+    if (keySize != valueSize || configSize != (int32_t)valueSize) {
         ABILITYBASE_LOGE("invalid size");
         return false;
     }
