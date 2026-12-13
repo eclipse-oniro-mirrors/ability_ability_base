@@ -1250,7 +1250,8 @@ HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_WriteArrayToParcelWantParams_1000,
 /**
  * @tc.number: AaFwk_WantParams_ReadArrayToParcel_1000
  * @tc.name: ReadArrayToParcel
- * @tc.desc: Test ReadArrayToParcel.
+ * @tc.desc: Test ReadArrayToParcel. A non-array type falls into the default branch
+ *           and must fail closed instead of returning true without consuming bytes.
  * @tc.require: issueI648W6
  */
 HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_ReadArrayToParcel_1000, Function | MediumTest | Level1)
@@ -1260,7 +1261,7 @@ HWTEST_F(WantParamsBaseTest, AaFwk_WantParams_ReadArrayToParcel_1000, Function |
     int type = 1;
     sptr<IArray> destAO = nullptr;
     bool result = wantParams.ReadArrayToParcel(parcel, type, destAO, 1);
-    EXPECT_EQ(result, true);
+    EXPECT_EQ(result, false);
 }
 
 /**
