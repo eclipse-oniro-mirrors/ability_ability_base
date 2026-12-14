@@ -35,7 +35,6 @@ std::shared_ptr<ZipFileReader> ZipFileReader::CreateZipFileReader(const std::str
     }
 
     std::shared_ptr<ZipFileReader> result = std::make_shared<ZipFileReaderIo>(filePath);
-    result->fileLen_ = fileSize;
     if (result->init()) {
         return result;
     }
@@ -101,6 +100,18 @@ bool ZipFileReader::init()
         return false;
     }
     fd_ = fileno(file_);
+
+    struct stat fileStat{};
+    if (fstat(fd_, &fileStat) != 0) {
+        ABILITYBASE_LOGE("fstat error: %{public}s : %{public}d", resolvePath.c_str(), errno);
+        return false;
+    }
+    if (fileStat.st_size < 0) {
+        ABILITYBASE_LOGE("invalid file size: %{public}llu, path: %{public}s",
+            static_cast<unsigned long long>(fileStat.st_size), resolvePath.c_str());
+        return false;
+    }
+    fileLen_ = static_cast<size_t>(fileStat.st_size);
 
     return true;
 }

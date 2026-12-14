@@ -75,8 +75,8 @@ void PageNodeInfo::ParseJsonToPageNodeInfo(const nlohmann::json& jsonObject)
         ABILITYBASE_LOGE("json parse failed");
         return;
     }
-    if (jsonObject.contains(PAGE_NODE_INFO_RECT)) {
-        rect.FromJsonString(jsonObject[PAGE_NODE_INFO_RECT]);
+    if (jsonObject.contains(PAGE_NODE_INFO_RECT) && jsonObject[PAGE_NODE_INFO_RECT].is_string()) {
+        rect.FromJsonString(jsonObject.at(PAGE_NODE_INFO_RECT).get<std::string>());
     }
     if (jsonObject.contains(PAGE_NODE_INFO_IS_FOCUS) && jsonObject[PAGE_NODE_INFO_IS_FOCUS].is_boolean()) {
         isFocus = jsonObject.at(PAGE_NODE_INFO_IS_FOCUS).get<bool>();
