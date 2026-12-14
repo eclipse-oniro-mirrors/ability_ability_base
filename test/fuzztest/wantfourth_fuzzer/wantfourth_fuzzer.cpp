@@ -37,33 +37,8 @@ uint32_t GetU32Data(const char* ptr)
     // convert fuzz input data to an integer
     return (ptr[0] << 24) | (ptr[1] << 16) | (ptr[2] << 8) | ptr[3];
 }
-bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
+void FuzzWantReadFromParcelScenarios(const std::shared_ptr<Want>& want, const char* data, size_t size)
 {
-    std::shared_ptr<Want> want = std::make_shared<Want>();
-    std::string key(data, size);
-    sptr<IRemoteObject> remoteObject;
-    want->SetParam(key, remoteObject);
-    want->GetRemoteObject(key);
-    std::vector<bool> boolValue;
-    want->SetParam(key, boolValue);
-    want->GetBoolArrayParam(key);
-    byte byteValue = '\0';
-    want->SetParam(key, byteValue);
-    want->GetByteParam(key, byteValue);
-    std::vector<byte> byteVector;
-    want->SetParam(key, byteVector);
-    want->GetByteArrayParam(key);
-    zchar charValue = U'\0';
-    want->SetParam(key, charValue);
-    want->GetCharParam(key, charValue);
-    Parcel parcel;
-    want->Marshalling(parcel);
-    want->ReadFromParcel(parcel);
-    auto wantPtr = want->Unmarshalling(parcel);
-    if (wantPtr) {
-        delete wantPtr;
-        wantPtr = nullptr;
-    }
     Parcel tagParcel;
     // feed an attacker-controlled uri existence tag into ReadFromParcel
     (void)tagParcel.WriteString16(std::u16string());
@@ -106,6 +81,35 @@ bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
     }
     (void)parametersTagParcel.WriteInt32(static_cast<int32_t>(parametersTag));
     (void)want->ReadFromParcel(parametersTagParcel);
+}
+bool DoSomethingInterestingWithMyAPI(const char* data, size_t size)
+{
+    std::shared_ptr<Want> want = std::make_shared<Want>();
+    std::string key(data, size);
+    sptr<IRemoteObject> remoteObject;
+    want->SetParam(key, remoteObject);
+    want->GetRemoteObject(key);
+    std::vector<bool> boolValue;
+    want->SetParam(key, boolValue);
+    want->GetBoolArrayParam(key);
+    byte byteValue = '\0';
+    want->SetParam(key, byteValue);
+    want->GetByteParam(key, byteValue);
+    std::vector<byte> byteVector;
+    want->SetParam(key, byteVector);
+    want->GetByteArrayParam(key);
+    zchar charValue = U'\0';
+    want->SetParam(key, charValue);
+    want->GetCharParam(key, charValue);
+    Parcel parcel;
+    want->Marshalling(parcel);
+    want->ReadFromParcel(parcel);
+    auto wantPtr = want->Unmarshalling(parcel);
+    if (wantPtr) {
+        delete wantPtr;
+        wantPtr = nullptr;
+    }
+    FuzzWantReadFromParcelScenarios(want, data, size);
     return true;
 }
 }
