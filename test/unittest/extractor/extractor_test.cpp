@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,10 +19,12 @@
 #include <iostream>
 #include <utility>
 #include <vector>
+#include <zlib.h>
 #define private public
 #define protected public
 #include "zip_file.h"
 #include "zip_file_reader_io.h"
+#include "extractor_test_helper.h"
 #include "extractor.h"
 #undef private
 #undef protected
@@ -32,270 +34,10 @@ using namespace testing::ext;
 
 namespace OHOS {
 namespace AbilityBase {
+
+using namespace TestHelper;
+
 namespace {
-const std::string TEST_HAP_PATH("/system/app/com.ohos.settings/Settings.hap");
-const std::string TEST_HAP_SEETINGS_PATH("/system/app/Settings/Settings.hap");
-const std::string ERROR_HAP_PATH("/system/app/com.ohos.settings/XXX.hap");
-const std::string TEST_THIRD_HAP_PATH("/data/app/el1/bundle/public/com.ohos.settings/Settings.hap");
-const std::string MODULE_JSON_PATH("module.json");
-const std::string CONFIG_JSON_PATH("config.json");
-const std::string OUT_PATH("/data/module.json");
-const std::string MAIN_ABILITY_PATH("ets/MainAbility");
-const std::string FA_MAIN_ABILITY_PATH("assets/js/default");
-const std::string ERROR_PATH("ets/MainAbilityXXX");
-const std::string MAIN_ABILITY_FILENAME("ets/MainAbility/MainAbility.abc");
-const std::string ERROR_FILENAME("ets/MainAbility/XXX.abc");
-
-class MemoryZipFileReader final : public ZipFileReader {
-public:
-    MemoryZipFileReader() : ZipFileReader("memory") {}
-
-    std::string ReadBuffer(size_t startPos, size_t bufferSize) override
-    {
-        if (startPos > data_.size() || bufferSize > data_.size() - startPos) {
-            return {};
-        }
-        return std::string(reinterpret_cast<const char *>(data_.data() + startPos), bufferSize);
-    }
-
-    bool ReadBuffer(uint8_t *dst, size_t startPos, size_t bufferSize) override
-    {
-        if (dst == nullptr || startPos > data_.size() || bufferSize > data_.size() - startPos) {
-            return false;
-        }
-        for (size_t index = 0; index < bufferSize; ++index) {
-            dst[index] = data_[startPos + index];
-        }
-        return true;
-    }
-
-    void SetData(std::vector<uint8_t> data)
-    {
-        data_ = std::move(data);
-        fileLen_ = data_.size();
-    }
-
-private:
-    std::vector<uint8_t> data_;
-};
-
-constexpr uint16_t BITS_PER_BYTE = 8;
-constexpr uint16_t ZIP_VERSION_NEEDED = 20;
-constexpr uint16_t ZIP64_VERSION_NEEDED = 45;
-constexpr uint16_t ZIP64_EXTRA_FIELD_SIZE = 12;
-constexpr uint16_t ZIP64_SIZES_EXTRA_SIZE = 20;
-constexpr uint16_t ZIP64_OFFSET_FIELD_SIZE = 8;
-constexpr uint16_t ZIP64_SIZES_DATA_SIZE = 16;  // uncompressed + compressed, each 8 bytes
-constexpr uint64_t ZIP64_EOCD_RECORD_SIZE = 44;
-constexpr uint32_t TEST_LOCAL_HEADER_SIGNATURE = 0x04034b50;
-constexpr uint32_t TEST_CENTRAL_DIR_SIGNATURE = 0x02014b50;
-constexpr uint32_t TEST_EOCD_SIGNATURE = 0x06054b50;
-constexpr uint32_t TEST_ZIP64_EOCD_SIGNATURE = 0x06064b50;
-constexpr uint32_t TEST_ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
-constexpr uint16_t TEST_ZIP64_EXTRA_ID = 0x0001;
-constexpr uint64_t TEST_ZIP64_SIZE_VALUE = 0x100000001ULL;
-constexpr uint64_t TEST_DIR_SIZE_4G = 0x100000000ULL;
-constexpr int ZIP64_TEST_ENTRY_COUNT = 70000;
-void WriteUint64(std::vector<uint8_t> &data, size_t offset, uint64_t value)
-{
-    for (size_t index = 0; index < sizeof(uint64_t); ++index) {
-        data[offset + index] = static_cast<uint8_t>(value >> (index * BITS_PER_BYTE));
-    }
-}
-
-template <typename T>
-void AppendStruct(std::vector<uint8_t> &data, const T &value)
-{
-    const uint8_t *ptr = reinterpret_cast<const uint8_t *>(&value);
-    data.insert(data.end(), ptr, ptr + sizeof(T));
-}
-
-void AppendUint16(std::vector<uint8_t> &data, uint16_t value)
-{
-    data.push_back(static_cast<uint8_t>(value));
-    data.push_back(static_cast<uint8_t>(value >> BITS_PER_BYTE));
-}
-
-struct ZipEntryInfo {
-    std::string name;
-    uint64_t localHeaderOffset = 0;
-};
-
-class ZipBuilder {
-    std::vector<uint8_t> data_;
-    std::vector<ZipEntryInfo> entries_;
-    std::set<size_t> zip64OffsetEntries_;
-    std::vector<uint64_t> zip64SizeDeclared_;
-
-public:
-    bool forceZip64 = false;
-    int64_t declaredEntries = -1;
-    uint64_t declaredDirSize = UINT64_MAX;
-    uint64_t declaredDirOffset = UINT64_MAX;
-    bool legacySizeSentinel = false;
-    bool legacyOffsetSentinel = false;
-
-    void AddEntry(const std::string &name, uint8_t content)
-    {
-        ZipEntryInfo info;
-        info.name = name;
-        info.localHeaderOffset = data_.size();
-        LocalHeader header;
-        header.signature = TEST_LOCAL_HEADER_SIGNATURE;
-        header.versionNeeded = ZIP_VERSION_NEEDED;
-        header.flags = 0;
-        header.compressionMethod = 0;
-        header.modifiedTime = 0;
-        header.modifiedDate = 0;
-        header.crc = 0;
-        header.compressedSize = 1;
-        header.uncompressedSize = 1;
-        header.nameSize = static_cast<uint16_t>(name.size());
-        header.extraSize = 0;
-        AppendStruct(data_, header);
-        data_.insert(data_.end(), name.begin(), name.end());
-        data_.push_back(content);
-        entries_.push_back(info);
-    }
-
-    void AddEntryWithZip64Offset(const std::string &name, uint8_t content)
-    {
-        AddEntry(name, content);
-        zip64OffsetEntries_.insert(entries_.size() - 1);
-    }
-
-    void AddEntryWithZip64Sizes(const std::string &name, uint8_t content, uint64_t declaredSize)
-    {
-        ZipEntryInfo info;
-        info.name = name;
-        info.localHeaderOffset = data_.size();
-        LocalHeader header;
-        header.signature = TEST_LOCAL_HEADER_SIGNATURE;
-        header.versionNeeded = ZIP_VERSION_NEEDED;
-        header.flags = 0;
-        header.compressionMethod = 0;
-        header.modifiedTime = 0;
-        header.modifiedDate = 0;
-        header.crc = 0;
-        header.compressedSize = UINT32_MAX;
-        header.uncompressedSize = UINT32_MAX;
-        header.nameSize = static_cast<uint16_t>(name.size());
-        header.extraSize = ZIP64_SIZES_EXTRA_SIZE;
-        AppendStruct(data_, header);
-        data_.insert(data_.end(), name.begin(), name.end());
-        AppendUint16(data_, TEST_ZIP64_EXTRA_ID);
-        AppendUint16(data_, ZIP64_SIZES_DATA_SIZE);
-        for (size_t b = 0; b < ZIP64_OFFSET_FIELD_SIZE; b++) {
-            data_.push_back(static_cast<uint8_t>(declaredSize >> (b * BITS_PER_BYTE)));
-        }
-        for (size_t b = 0; b < ZIP64_OFFSET_FIELD_SIZE; b++) {
-            data_.push_back(static_cast<uint8_t>(declaredSize >> (b * BITS_PER_BYTE)));
-        }
-        data_.push_back(content);
-        entries_.push_back(info);
-        zip64SizeDeclared_.push_back(declaredSize);
-    }
-
-    void AppendCentralEntry(size_t index, const ZipEntryInfo &info)
-    {
-        bool zip64Offset = zip64OffsetEntries_.count(index) > 0;
-        CentralDirEntry cd;
-        cd.signature = TEST_CENTRAL_DIR_SIGNATURE;
-        cd.versionMade = ZIP_VERSION_NEEDED;
-        cd.versionNeeded = ZIP_VERSION_NEEDED;
-        cd.flags = 0;
-        cd.compressionMethod = 0;
-        cd.modifiedTime = 0;
-        cd.modifiedDate = 0;
-        cd.crc = 0;
-        bool zip64Sizes = index < zip64SizeDeclared_.size() && zip64SizeDeclared_[index] > 0;
-        uint64_t declaredSize = zip64Sizes ? zip64SizeDeclared_[index] : 0;
-        cd.compressedSize = zip64Sizes ? UINT32_MAX : 1;
-        cd.uncompressedSize = zip64Sizes ? UINT32_MAX : 1;
-        cd.nameSize = static_cast<uint16_t>(info.name.size());
-        cd.extraSize = zip64Sizes ? ZIP64_SIZES_EXTRA_SIZE : (zip64Offset ? ZIP64_EXTRA_FIELD_SIZE : 0);
-        cd.commentSize = 0;
-        cd.diskNumStart = 0;
-        cd.internalAttr = 0;
-        cd.externalAttr = 0;
-        cd.localHeaderOffset = zip64Offset ? UINT32_MAX : static_cast<uint32_t>(info.localHeaderOffset);
-        AppendStruct(data_, cd);
-        data_.insert(data_.end(), info.name.begin(), info.name.end());
-        if (zip64Sizes) {
-            AppendUint16(data_, TEST_ZIP64_EXTRA_ID);
-            AppendUint16(data_, ZIP64_SIZES_DATA_SIZE);
-            for (size_t b = 0; b < ZIP64_OFFSET_FIELD_SIZE; b++) {
-                data_.push_back(static_cast<uint8_t>(declaredSize >> (b * BITS_PER_BYTE)));
-            }
-            for (size_t b = 0; b < ZIP64_OFFSET_FIELD_SIZE; b++) {
-                data_.push_back(static_cast<uint8_t>(declaredSize >> (b * BITS_PER_BYTE)));
-            }
-        } else if (zip64Offset) {
-            AppendUint16(data_, TEST_ZIP64_EXTRA_ID);
-            AppendUint16(data_, ZIP64_OFFSET_FIELD_SIZE);
-            uint64_t offsetValue = info.localHeaderOffset;
-            for (size_t b = 0; b < ZIP64_OFFSET_FIELD_SIZE; b++) {
-                data_.push_back(static_cast<uint8_t>(offsetValue >> (b * BITS_PER_BYTE)));
-            }
-        }
-    }
-
-    void AppendEndRecords(uint64_t cdOffset, uint64_t cdSize, uint64_t declaredCount, bool zip64)
-    {
-        if (zip64) {
-            uint64_t zip64Pos = data_.size();
-            Zip64EndDir z;
-            z.signature = TEST_ZIP64_EOCD_SIGNATURE;
-            z.recordSize = ZIP64_EOCD_RECORD_SIZE;
-            z.versionMade = ZIP64_VERSION_NEEDED;
-            z.versionNeeded = ZIP64_VERSION_NEEDED;
-            z.numDisk = 0;
-            z.startDiskOfCentralDir = 0;
-            z.totalEntriesInThisDisk = declaredCount;
-            z.totalEntries = declaredCount;
-            z.sizeOfCentralDir = (declaredDirSize == UINT64_MAX ? cdSize : declaredDirSize);
-            z.offset = (declaredDirOffset == UINT64_MAX ? cdOffset : declaredDirOffset);
-            AppendStruct(data_, z);
-            Zip64EndLocator loc;
-            loc.signature = TEST_ZIP64_LOCATOR_SIGNATURE;
-            loc.startDisk = 0;
-            loc.endDirOffset = zip64Pos;
-            loc.diskCount = 1;
-            AppendStruct(data_, loc);
-        }
-        EndDir end;
-        end.signature = TEST_EOCD_SIGNATURE;
-        end.numDisk = 0;
-        end.startDiskOfCentralDir = 0;
-        end.commentLen = 0;
-        if (zip64) {
-            end.totalEntriesInThisDisk = UINT16_MAX;
-            end.totalEntries = UINT16_MAX;
-            end.sizeOfCentralDir = legacySizeSentinel ? UINT32_MAX : static_cast<uint32_t>(cdSize);
-            end.offset = legacyOffsetSentinel ? UINT32_MAX : static_cast<uint32_t>(cdOffset);
-        } else {
-            end.totalEntriesInThisDisk = static_cast<uint16_t>(declaredCount);
-            end.totalEntries = static_cast<uint16_t>(declaredCount);
-            end.sizeOfCentralDir = static_cast<uint32_t>(cdSize);
-            end.offset = static_cast<uint32_t>(cdOffset);
-        }
-        AppendStruct(data_, end);
-    }
-
-    std::vector<uint8_t> Finish()
-    {
-        uint64_t cdOffset = data_.size();
-        for (size_t i = 0; i < entries_.size(); i++) {
-            AppendCentralEntry(i, entries_[i]);
-        }
-        uint64_t cdSize = data_.size() - cdOffset;
-        uint64_t declaredCount = declaredEntries >= 0 ? static_cast<uint64_t>(declaredEntries) : entries_.size();
-        bool zip64 = forceZip64 || entries_.size() > UINT16_MAX;
-        AppendEndRecords(cdOffset, cdSize, declaredCount, zip64);
-        return data_;
-    }
-};
-
 void InitZipWithData(ZipFile &zipFile, std::shared_ptr<MemoryZipFileReader> reader, std::vector<uint8_t> data)
 {
     reader->SetData(std::move(data));
@@ -303,7 +45,8 @@ void InitZipWithData(ZipFile &zipFile, std::shared_ptr<MemoryZipFileReader> read
     zipFile.fileLength_ = reader->GetFileLen();
     zipFile.fileStartPos_ = 0;
 }
-} // namespace
+}  // namespace
+
 class ExtractorTest : public testing::Test {
 public:
     static void SetUpTestCase();
@@ -328,15 +71,21 @@ void ExtractorTest::SetUp()
     std::ifstream ifs(TEST_HAP_PATH.c_str());
     if (ifs.good()) {
         testPath_ = TEST_HAP_PATH;
-    } else {
-        testPath_ = TEST_HAP_SEETINGS_PATH;
+        return;
     }
+    std::ifstream ifs2(TEST_HAP_SEETINGS_PATH.c_str());
+    if (ifs2.good()) {
+        testPath_ = TEST_HAP_SEETINGS_PATH;
+        return;
+    }
+    static const std::string fallback = BuildFallbackHap();
+    testPath_ = fallback.empty() ? TEST_HAP_SEETINGS_PATH : fallback;
 }
 
 void ExtractorTest::TearDown()
 {}
 
-HWTEST_F(ExtractorTest, ReadLocalSizes_SingleZip64Size_001, TestSize.Level1)
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_SingleZip64Size_001, TestSize.Level1)
 {
     auto reader = std::make_shared<MemoryZipFileReader>();
     ZipFile zipFile("");
@@ -360,11 +109,9 @@ HWTEST_F(ExtractorTest, ReadLocalSizes_SingleZip64Size_001, TestSize.Level1)
         reader->SetData(std::move(data));
         zipFile.fileLength_ = reader->GetFileLen();
 
-        uint64_t compressedSize = 0;
-        uint64_t uncompressedSize = 0;
-        bool usesZip64Size = false;
-        EXPECT_TRUE(zipFile.ReadLocalSizes(0, header, compressedSize, uncompressedSize, usesZip64Size));
-        EXPECT_TRUE(usesZip64Size);
+        uint64_t compressedSize = header.compressedSize;
+        uint64_t uncompressedSize = header.uncompressedSize;
+        EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
         if (uncompressedSizeIsZip64) {
             EXPECT_EQ(uncompressedSize, TEST_ZIP64_SIZE_VALUE);
             EXPECT_EQ(compressedSize, 200);
@@ -378,10 +125,10 @@ HWTEST_F(ExtractorTest, ReadLocalSizes_SingleZip64Size_001, TestSize.Level1)
     checkSingleSize(false);
 }
 
-HWTEST_F(ExtractorTest, ReadLocalSizes_NonZip64Extra_001, TestSize.Level1)
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_NonZip64Extra_001, TestSize.Level1)
 {
     // A local extra field that holds no zip64 entry (here a UT field 0x5455) must not fail the
-    // entry: sizes come from the 32-bit header fields, so ReadLocalSizes has to succeed.
+    // entry: sizes come from the 32-bit header fields, the zip64 reader must leave them untouched.
     auto reader = std::make_shared<MemoryZipFileReader>();
     ZipFile zipFile("");
     zipFile.zipFileReader_ = reader;
@@ -403,11 +150,9 @@ HWTEST_F(ExtractorTest, ReadLocalSizes_NonZip64Extra_001, TestSize.Level1)
     reader->SetData(std::move(data));
     zipFile.fileLength_ = reader->GetFileLen();
 
-    uint64_t compressedSize = 0;
-    uint64_t uncompressedSize = 0;
-    bool usesZip64Size = false;
-    EXPECT_TRUE(zipFile.ReadLocalSizes(0, header, compressedSize, uncompressedSize, usesZip64Size));
-    EXPECT_FALSE(usesZip64Size);
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
     EXPECT_EQ(compressedSize, 200);
     EXPECT_EQ(uncompressedSize, 100);
 }
@@ -1136,7 +881,13 @@ HWTEST_F(ExtractorTest, IsEntryDataConsistent_004, TestSize.Level1)
     fakeZipEntry.fileName = fakeFileName;
     extractor->zipFile_.entriesMap_.emplace(fakeFileName, fakeZipEntry);
     auto result = extractor->zipFile_.IsEntryDataConsistent(fakeFileName);
-    EXPECT_EQ(result, ConsistencyResult::CONSISTENT);
+    // A fake name carrying a real offset can only be reported as consistent when that offset is
+    // the very beginning of the file; otherwise the traversal never matches the name.
+    if (zipEntry.localHeaderOffset == 0) {
+        EXPECT_EQ(result, ConsistencyResult::CONSISTENT);
+    } else {
+        EXPECT_NE(result, ConsistencyResult::CONSISTENT);
+    }
 }
 
 /*
@@ -1437,5 +1188,878 @@ HWTEST_F(ExtractorTest, EntrySizeOver4GB_HugeDeclared_Rejected_001, TestSize.Lev
     size_t len = 0;
     EXPECT_FALSE(zipFile.ExtractToBufByName("huge.bin", dataPtr, len));
 }
+/*
+ * Coverage: local extra field handling (tail padding / truncated field / sentinel without extra).
+ */
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTailPadding_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = 10;
+    header.compressedSize = 20;
+    header.extraSize = 3;
+    std::vector<uint8_t> data(sizeof(LocalHeader) + header.extraSize, 0);
+    std::copy(reinterpret_cast<const uint8_t *>(&header),
+        reinterpret_cast<const uint8_t *>(&header) + sizeof(LocalHeader), data.begin());
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+    EXPECT_EQ(compressedSize, 20U);
+    EXPECT_EQ(uncompressedSize, 10U);
+}
+
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTruncated_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = 10;
+    header.compressedSize = 20;
+    header.extraSize = 5;
+    std::vector<uint8_t> data(sizeof(LocalHeader) + header.extraSize, 0);
+    std::copy(reinterpret_cast<const uint8_t *>(&header),
+        reinterpret_cast<const uint8_t *>(&header) + sizeof(LocalHeader), data.begin());
+    size_t extraOffset = sizeof(LocalHeader);
+    WriteUint16(data, extraOffset, TEST_ZIP64_EXTRA_ID);
+    WriteUint16(data, extraOffset + 2, 8);  // field claims 8 bytes but only 1 remains
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+}
+
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_SentinelNoExtra_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = UINT32_MAX;
+    header.compressedSize = 20;
+    header.extraSize = 0;
+    std::vector<uint8_t> data(sizeof(LocalHeader), 0);
+    std::copy(reinterpret_cast<const uint8_t *>(&header),
+        reinterpret_cast<const uint8_t *>(&header) + sizeof(LocalHeader), data.begin());
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_FALSE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+}
+
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_SentinelWithoutZip64Field_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = 10;
+    header.compressedSize = UINT32_MAX;
+    header.extraSize = 5;
+    std::vector<uint8_t> data(sizeof(LocalHeader) + header.extraSize, 0);
+    std::copy(reinterpret_cast<const uint8_t *>(&header),
+        reinterpret_cast<const uint8_t *>(&header) + sizeof(LocalHeader), data.begin());
+    size_t extraOffset = sizeof(LocalHeader);
+    WriteUint16(data, extraOffset, TEST_UT_EXTRA_ID);
+    WriteUint16(data, extraOffset + 2, 1);
+    data[extraOffset + 4] = 3;
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_FALSE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+}
+
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_Zip64FieldTooShort_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = UINT32_MAX;
+    header.compressedSize = UINT32_MAX;
+    header.extraSize = 12;  // zip64 field with an 8-byte payload only
+    std::vector<uint8_t> data(sizeof(LocalHeader) + header.extraSize, 0);
+    std::copy(reinterpret_cast<const uint8_t *>(&header),
+        reinterpret_cast<const uint8_t *>(&header) + sizeof(LocalHeader), data.begin());
+    size_t extraOffset = sizeof(LocalHeader);
+    WriteUint16(data, extraOffset, TEST_ZIP64_EXTRA_ID);
+    WriteUint16(data, extraOffset + 2, 8);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_FALSE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+}
+
+HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_HeaderOutOfRange_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.uncompressedSize = 10;
+    header.compressedSize = 10;
+    header.extraSize = 500;  // extra field beyond the end of the buffer
+    std::vector<uint8_t> data(sizeof(LocalHeader), 0);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    uint64_t compressedSize = header.compressedSize;
+    uint64_t uncompressedSize = header.uncompressedSize;
+    EXPECT_FALSE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+}
+
+/*
+ * Coverage: end of central directory and zip64 end record error branches.
+ */
+HWTEST_F(ExtractorTest, ParseEndDirectory_CommentLen_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto data = builder.Finish();
+    ASSERT_GT(data.size(), sizeof(EndDir));
+    WriteUint16(data, data.size() - sizeof(EndDir) + 20, 1);  // commentLen != 0
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+HWTEST_F(ExtractorTest, ParseEndDirectory_FileTooSmall_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::vector<uint8_t>(10, 0));
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+HWTEST_F(ExtractorTest, ParseEndDirectory_ReadEocdFail_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    zipFile.fileLength_ += 64;  // EOCD position no longer addressable
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+HWTEST_F(ExtractorTest, Zip64EndDirectory_BadLocatorSignature_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.forceZip64 = true;
+    auto data = builder.Finish();
+    size_t locatorPos = data.size() - sizeof(EndDir) - sizeof(Zip64EndLocator);
+    WriteUint32(data, locatorPos, 0);
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+HWTEST_F(ExtractorTest, Zip64EndDirectory_BadLocatorField_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.forceZip64 = true;
+    auto data = builder.Finish();
+    size_t locatorPos = data.size() - sizeof(EndDir) - sizeof(Zip64EndLocator);
+    WriteUint64(data, locatorPos + 8, static_cast<uint64_t>(locatorPos) + 16);  // endDirOffset > locatorPos
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+HWTEST_F(ExtractorTest, Zip64EndDirectory_BadRecordSize_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.forceZip64 = true;
+    auto data = builder.Finish();
+    size_t locatorPos = data.size() - sizeof(EndDir) - sizeof(Zip64EndLocator);
+    size_t recordPos = locatorPos - sizeof(Zip64EndDir);
+    WriteUint64(data, recordPos + 4, 45);  // recordSize inconsistent with the locator
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    EXPECT_FALSE(zipFile.ParseEndDirectory());
+}
+
+/*
+ * Coverage: central directory entry parse failures.
+ */
+HWTEST_F(ExtractorTest, ParseAllEntries_BadCentralSignature_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.AddEntry("b.txt", 'b');
+    auto data = builder.Finish();
+    uint32_t cdOffset = ReadUint32(data, data.size() - sizeof(EndDir) + 16);
+    WriteUint32(data, cdOffset, 0);
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_FALSE(zipFile.ParseAllEntries());
+}
+
+HWTEST_F(ExtractorTest, ParseAllEntries_EntryDataExceeds_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto data = builder.Finish();
+    uint32_t cdOffset = ReadUint32(data, data.size() - sizeof(EndDir) + 16);
+    WriteUint16(data, cdOffset + 30, 0xFFFF);  // commentSize larger than the remaining bytes
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_FALSE(zipFile.ParseAllEntries());
+}
+
+HWTEST_F(ExtractorTest, ParseAllEntries_CountOverstated_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.AddEntry("b.txt", 'b');
+    builder.declaredEntries = 3;  // more entries than the directory can hold
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_FALSE(zipFile.ParseAllEntries());
+}
+
+HWTEST_F(ExtractorTest, ParseAllEntries_NameTooLong_001, TestSize.Level1)
+{
+    const std::string longName(4200, 'n');
+    ZipBuilder builder;
+    builder.AddEntry(longName, 'x');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_TRUE(zipFile.ParseAllEntries());
+    ASSERT_EQ(zipFile.entriesMap_.size(), 1U);
+    EXPECT_EQ(zipFile.entriesMap_.begin()->first.size(), 4095U);
+}
+
+/*
+ * Coverage: zip64 extra field validation in the central directory.
+ */
+HWTEST_F(ExtractorTest, ParseCentralExtra_MissingZip64_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntryWithZip64Sizes("a.bin", 'a', 0x100);
+    builder.centralExtraNonZip64 = true;
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_FALSE(zipFile.ParseAllEntries());
+}
+
+HWTEST_F(ExtractorTest, ParseCentralExtra_TooShort_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntryWithZip64Sizes("a.bin", 'a', 0x100);
+    builder.centralZip64FieldLength = 8;
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_FALSE(zipFile.ParseAllEntries());
+}
+
+HWTEST_F(ExtractorTest, ParseCentralExtra_DiskSentinel_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.centralDiskSentinel = true;
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    EXPECT_TRUE(zipFile.ParseAllEntries());
+    EXPECT_EQ(zipFile.entriesMap_.count("a.txt"), 1U);
+}
+
+/*
+ * Coverage: data descriptor validation.
+ */
+HWTEST_F(ExtractorTest, CheckDataDesc_PlainDescriptor_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.flags = TEST_FLAG_DATA_DESC;
+    header.compressedSize = 1;
+    header.uncompressedSize = 1;
+    header.nameSize = static_cast<uint16_t>(name.size());
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    DataDesc desc;
+    desc.signature = TEST_DATA_DESC_SIGNATURE;
+    desc.compressedSize = 1;
+    desc.uncompressedSize = 1;
+    AppendStruct(data, desc);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.compressedSize = 1;
+    entry.uncompressedSize = 1;
+    entry.fileName = name;
+    EXPECT_TRUE(zipFile.CheckDataDesc(entry, header));
+}
+
+HWTEST_F(ExtractorTest, CheckDataDesc_PlainDescriptorBadSignature_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.flags = TEST_FLAG_DATA_DESC;
+    header.compressedSize = 1;
+    header.uncompressedSize = 1;
+    header.nameSize = static_cast<uint16_t>(name.size());
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    DataDesc desc;
+    desc.signature = 0;
+    AppendStruct(data, desc);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.compressedSize = 1;
+    entry.uncompressedSize = 1;
+    entry.fileName = name;
+    EXPECT_FALSE(zipFile.CheckDataDesc(entry, header));
+}
+
+HWTEST_F(ExtractorTest, CheckDataDesc_PlainExtraNoDescriptor_001, TestSize.Level1)
+{
+    // Regression for 30c68e0e: a local extra that only carries alignment padding (no 0x0001 record)
+    // must not fail coherency checking; the sizes come from the 32-bit local header fields.
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.crc = 0x12345678U;
+    header.compressedSize = 100;
+    header.uncompressedSize = 200;
+    header.nameSize = static_cast<uint16_t>(name.size());
+    header.extraSize = 3;
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.insert(data.end(), 3, 0);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.crc = header.crc;
+    entry.compressedSize = header.compressedSize;
+    entry.uncompressedSize = header.uncompressedSize;
+    entry.fileName = name;
+    EXPECT_TRUE(zipFile.CheckDataDesc(entry, header));
+}
+
+HWTEST_F(ExtractorTest, CheckDataDesc_DescriptorOutOfRange_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.flags = TEST_FLAG_DATA_DESC;
+    header.compressedSize = 10000;
+    header.uncompressedSize = 10000;
+    header.nameSize = static_cast<uint16_t>(name.size());
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.compressedSize = 10000;
+    entry.uncompressedSize = 10000;
+    entry.fileName = name;
+    EXPECT_FALSE(zipFile.CheckDataDesc(entry, header));
+}
+
+HWTEST_F(ExtractorTest, CheckDataDesc_SizeCorrupted_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.compressedSize = 1;
+    header.uncompressedSize = 1;
+    header.nameSize = static_cast<uint16_t>(name.size());
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.crc = 0x1234;
+    entry.compressedSize = 1;
+    entry.uncompressedSize = 1;
+    entry.fileName = name;
+    EXPECT_FALSE(zipFile.CheckDataDesc(entry, header));
+}
+
+HWTEST_F(ExtractorTest, CheckDataDesc_LocalSizesFail_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.compressedSize = UINT32_MAX;  // sentinel without any extra field
+    header.uncompressedSize = UINT32_MAX;
+    header.nameSize = static_cast<uint16_t>(name.size());
+
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.compressedSize = 1;
+    entry.uncompressedSize = 1;
+    entry.fileName = name;
+    EXPECT_FALSE(zipFile.CheckDataDesc(entry, header));
+}
+
+/*
+ * Coverage: local header coherency failures.
+ */
+HWTEST_F(ExtractorTest, CheckCoherency_UnsupportedMethod_001, TestSize.Level1)
+{
+    ZipFile zipFile("");
+    ZipEntry entry;
+    entry.compressionMethod = 99;
+    entry.fileName = "a.txt";
+    uint16_t extraSize = 0;
+    EXPECT_FALSE(zipFile.CheckCoherencyLocalHeader(entry, extraSize));
+}
+
+HWTEST_F(ExtractorTest, CheckCoherency_HeaderOutOfRange_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    reader->SetData(std::vector<uint8_t>(40, 0));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.fileName = "a.txt";
+    entry.localHeaderOffset = 100;
+    uint16_t extraSize = 0;
+    EXPECT_FALSE(zipFile.CheckCoherencyLocalHeader(entry, extraSize));
+}
+
+HWTEST_F(ExtractorTest, CheckCoherency_BadLocalSignature_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.compressionMethod = 0;
+    header.nameSize = static_cast<uint16_t>(name.size());
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.fileName = name;
+    uint16_t extraSize = 0;
+    EXPECT_FALSE(zipFile.CheckCoherencyLocalHeader(entry, extraSize));
+}
+
+HWTEST_F(ExtractorTest, CheckCoherency_NameMismatch_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.compressionMethod = 0;
+    header.nameSize = static_cast<uint16_t>(name.size());
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.fileName = "b.txt";
+    uint16_t extraSize = 0;
+    EXPECT_FALSE(zipFile.CheckCoherencyLocalHeader(entry, extraSize));
+}
+
+HWTEST_F(ExtractorTest, GetDataOffsetRelative_OutOfRange_001, TestSize.Level1)
+{
+    const std::string name = "a.txt";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.compressionMethod = 0;
+    header.compressedSize = 10000;    // coherent with the entry, but beyond the file end
+    header.uncompressedSize = 10000;
+    header.nameSize = static_cast<uint16_t>(name.size());
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    data.insert(data.end(), name.begin(), name.end());
+    data.push_back('x');
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    ZipEntry entry;
+    entry.compressedSize = 10000;
+    entry.uncompressedSize = 10000;
+    entry.fileName = name;
+    ZipPos offset = 0;
+    uint64_t length = 0;
+    EXPECT_FALSE(zipFile.GetDataOffsetRelative(entry, offset, length));
+}
+
+/*
+ * Coverage: entry extraction paths.
+ */
+HWTEST_F(ExtractorTest, ExtractFileFromMMap_NotFound_001, TestSize.Level1)
+{
+    ZipFile zipFile("");
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(zipFile.ExtractFileFromMMap("not_exist.bin", nullptr, dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, ExtractFileFromMMap_NotCompressed_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(zipFile.ExtractFileFromMMap("a.txt", nullptr, dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, ExtractFileFromMMap_Deflated_001, TestSize.Level1)
+{
+    const std::string content = "hello zip64 deflate payload";
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, BuildDeflatedZip("hello.txt", content));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    ZipEntry entry;
+    ASSERT_TRUE(zipFile.GetEntry("hello.txt", entry));
+    size_t dataOffset = sizeof(LocalHeader) + entry.fileName.size();
+    void *mmapDataPtr = const_cast<uint8_t *>(reader->GetRawData() + dataOffset);
+
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    ASSERT_TRUE(zipFile.ExtractFileFromMMap("hello.txt", mmapDataPtr, dataPtr, len));
+    ASSERT_EQ(len, content.size());
+    EXPECT_EQ(std::string(reinterpret_cast<char *>(dataPtr.get()), len), content);
+}
+
+HWTEST_F(ExtractorTest, ExtractFileFromMMap_CoherencyFail_001, TestSize.Level1)
+{
+    auto data = BuildDeflatedZip("hello.txt", "abc");
+    WriteUint32(data, 0, 0);  // corrupt the local header signature
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(zipFile.ExtractFileFromMMap("hello.txt", nullptr, dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, ExtractToBufByName_NotFound_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(zipFile.ExtractToBufByName("missing.bin", dataPtr, len));
+    EXPECT_FALSE(zipFile.ExtractToBufByName("missing.map", dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, CreateFileMapper_NormalMem_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+
+    auto mapper = zipFile.CreateFileMapper("a.txt", FileMapperType::NORMAL_MEM);
+    ASSERT_NE(mapper, nullptr);
+    EXPECT_EQ(mapper->GetFileName(), "a.txt");
+    EXPECT_EQ(mapper->GetDataLen(), 1U);
+    EXPECT_EQ(mapper->GetOffset(), sizeof(LocalHeader) + std::string("a.txt").size());
+    EXPECT_FALSE(mapper->IsCompressed());
+    ASSERT_NE(mapper->GetDataPtr(), nullptr);
+    EXPECT_EQ(mapper->GetDataPtr()[0], 'a');
+}
+
+HWTEST_F(ExtractorTest, CreateFileMapper_SafeAbcCompressed_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, BuildDeflatedZip("hello.abc", "abc"));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+
+    // the memory reader has no file descriptor, so the mmap based creation is expected to fail
+    auto mapper = zipFile.CreateFileMapper("hello.abc", FileMapperType::SAFE_ABC);
+    EXPECT_EQ(mapper, nullptr);
+}
+
+HWTEST_F(ExtractorTest, ExtractFileFromMMap_SizeExceeded_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    zipFile.entriesMap_["a.txt"].uncompressedSize = TEST_DIR_SIZE_4G;
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(zipFile.ExtractFileFromMMap("a.txt", nullptr, dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, CreateFileMapper_SizeExceeded_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, builder.Finish());
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    zipFile.entriesMap_["a.txt"].uncompressedSize = TEST_DIR_SIZE_4G;
+    auto mapper = zipFile.CreateFileMapper("a.txt", FileMapperType::NORMAL_MEM);
+    EXPECT_EQ(mapper, nullptr);
+}
+
+/*
+ * Coverage: entry data consistency traversal.
+ */
+HWTEST_F(ExtractorTest, IsEntryDataConsistent_DataDescFlag_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.AddEntry("b.txt", 'b');
+    auto data = builder.Finish();
+    WriteUint16(data, 6, TEST_FLAG_DATA_DESC);  // flags of the first local header
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    EXPECT_EQ(zipFile.IsEntryDataConsistent("b.txt"), ConsistencyResult::DATA_DESCRIPTOR_SET);
+}
+
+HWTEST_F(ExtractorTest, IsEntryDataConsistent_ReadError_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.AddEntry("b.txt", 'b');
+    auto data = builder.Finish();
+    WriteUint32(data, 0, 0);  // corrupt the first local header signature
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    EXPECT_EQ(zipFile.IsEntryDataConsistent("b.txt"), ConsistencyResult::READ_ERROR);
+}
+
+HWTEST_F(ExtractorTest, IsEntryDataConsistent_LocalSizesFail_001, TestSize.Level1)
+{
+    ZipBuilder builder;
+    builder.AddEntry("a.txt", 'a');
+    builder.AddEntry("b.txt", 'b');
+    auto data = builder.Finish();
+    // first local header claims sentinel sizes but carries no zip64 extra
+    WriteUint32(data, 18, UINT32_MAX);
+    WriteUint32(data, 22, UINT32_MAX);
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    InitZipWithData(zipFile, reader, std::move(data));
+    ASSERT_TRUE(zipFile.ParseEndDirectory());
+    ASSERT_TRUE(zipFile.ParseAllEntries());
+    EXPECT_EQ(zipFile.IsEntryDataConsistent("b.txt"), ConsistencyResult::READ_ERROR);
+}
+
+HWTEST_F(ExtractorTest, ReadLocalHeaderName_NameTooLong_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.nameSize = 5000;
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    LocalHeader result{};
+    std::string name;
+    EXPECT_FALSE(zipFile.ReadLocalHeaderName(0, result, name));
+}
+
+HWTEST_F(ExtractorTest, ReadLocalHeaderName_ReadNameFail_001, TestSize.Level1)
+{
+    auto reader = std::make_shared<MemoryZipFileReader>();
+    ZipFile zipFile("");
+    LocalHeader header{};
+    header.signature = TEST_LOCAL_HEADER_SIGNATURE;
+    header.nameSize = 200;  // the name itself is not present in the buffer
+    std::vector<uint8_t> data;
+    AppendStruct(data, header);
+    reader->SetData(std::move(data));
+    zipFile.zipFileReader_ = reader;
+    zipFile.fileLength_ = reader->GetFileLen();
+
+    LocalHeader result{};
+    std::string name;
+    EXPECT_FALSE(zipFile.ReadLocalHeaderName(0, result, name));
+}
+
+/*
+ * Coverage: extractor entry points (file info / unzip failure / mapper offset).
+ */
+HWTEST_F(ExtractorTest, GetFileInfo_001, TestSize.Level1)
+{
+    if (!HasTestHap(testPath_)) {
+        GTEST_SKIP() << "no hap on this machine: " << testPath_;
+    }
+    std::shared_ptr<Extractor> extractor = std::make_shared<Extractor>(testPath_);
+    ASSERT_TRUE(extractor->Init());
+    FileInfo info;
+    ASSERT_TRUE(extractor->GetFileInfo(MODULE_JSON_PATH, info));
+    EXPECT_EQ(info.fileName, MODULE_JSON_PATH);
+    EXPECT_GT(info.offset, 0U);
+    EXPECT_GT(info.length, 0U);
+    EXPECT_FALSE(extractor->GetFileInfo(ERROR_PATH, info));
+}
+
+HWTEST_F(ExtractorTest, GetFileInfo_OffsetCorrupted_001, TestSize.Level1)
+{
+    if (!HasTestHap(testPath_)) {
+        GTEST_SKIP() << "no hap on this machine: " << testPath_;
+    }
+    std::shared_ptr<Extractor> extractor = std::make_shared<Extractor>(testPath_);
+    ASSERT_TRUE(extractor->Init());
+    auto iter = extractor->zipFile_.entriesMap_.find(MODULE_JSON_PATH);
+    ASSERT_NE(iter, extractor->zipFile_.entriesMap_.end());
+    iter->second.localHeaderOffset += 3;  // local header no longer starts here
+    FileInfo info;
+    EXPECT_FALSE(extractor->GetFileInfo(MODULE_JSON_PATH, info));
+}
+
+HWTEST_F(ExtractorTest, UnzipData_EntryRemoved_001, TestSize.Level1)
+{
+    if (!HasTestHap(testPath_)) {
+        GTEST_SKIP() << "no hap on this machine: " << testPath_;
+    }
+    std::shared_ptr<Extractor> extractor = std::make_shared<Extractor>(testPath_);
+    ASSERT_TRUE(extractor->Init());
+    auto mapper = extractor->GetData(MODULE_JSON_PATH);
+    ASSERT_NE(mapper, nullptr);
+    extractor->zipFile_.entriesMap_.erase(MODULE_JSON_PATH);  // force ExtractFileFromMMap to fail
+    std::unique_ptr<uint8_t[]> dataPtr;
+    size_t len = 0;
+    EXPECT_FALSE(extractor->UnzipData(std::move(mapper), dataPtr, len));
+}
+
+HWTEST_F(ExtractorTest, GetData_OffsetExposed_001, TestSize.Level1)
+{
+    if (!HasTestHap(testPath_)) {
+        GTEST_SKIP() << "no hap on this machine: " << testPath_;
+    }
+    std::shared_ptr<Extractor> extractor = std::make_shared<Extractor>(testPath_);
+    ASSERT_TRUE(extractor->Init());
+    auto mapper = extractor->GetData(MODULE_JSON_PATH);
+    ASSERT_NE(mapper, nullptr);
+    EXPECT_GT(mapper->GetOffset(), 0U);
+    EXPECT_EQ(mapper->GetFileName(), MODULE_JSON_PATH);
+}
+
 }  // namespace AbilityBase
 }  // namespace OHOS

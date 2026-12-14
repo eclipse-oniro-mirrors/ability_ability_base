@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Huawei Device Co., Ltd.
+ * Copyright (c) 2022-2026 Huawei Device Co., Ltd.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -65,7 +65,7 @@ uint64_t ReadLittleEndian(const uint8_t *data, size_t length)
     return value;
 }
 
-bool FindZip64Extra(const uint8_t *data, const size_t length, const uint8_t *&zip64, size_t &zip64Length)
+void FindZip64Extra(const uint8_t *data, const size_t length, const uint8_t *&zip64, size_t &zip64Length)
 {
     zip64 = nullptr;
     zip64Length = 0;
@@ -89,12 +89,11 @@ bool FindZip64Extra(const uint8_t *data, const size_t length, const uint8_t *&zi
         if (identifier == ZIP64_EXTRA_ID) {
             zip64 = data;
             zip64Length = fieldLength;
-            return true;
+            return;
         }
         data += fieldLength;
         remain -= fieldLength;
     }
-    return true;
 }
 
 bool ParseCentralExtra(const CentralDirEntry &header, const uint8_t *extra, ZipEntry &entry)
@@ -108,9 +107,7 @@ bool ParseCentralExtra(const CentralDirEntry &header, const uint8_t *extra, ZipE
     }
     const uint8_t *zip64 = nullptr;
     size_t length = 0;
-    if (!FindZip64Extra(extra, header.extraSize, zip64, length)) {
-        return false;
-    }
+    FindZip64Extra(extra, header.extraSize, zip64, length);
     if (zip64 == nullptr) {
         ABILITYBASE_LOGE("zip64 extra missing, extraSize: %{public}hu, uncompressedSize: %{public}u, "
             "compressedSize: %{public}u, localHeaderOffset: %{public}u", header.extraSize,
@@ -139,6 +136,12 @@ bool ParseCentralExtra(const CentralDirEntry &header, const uint8_t *extra, ZipE
     }
     entry.usesZip64Size = hasZip64UncompressedSize || hasZip64CompressedSize;
     return true;
+}
+
+// A sentinel size means the real value lives in the zip64 extra field.
+bool HasZip64SizeField(const LocalHeader &header)
+{
+    return header.uncompressedSize == UINT32_MAX || header.compressedSize == UINT32_MAX;
 }
 
 void GetTreeFileList(std::shared_ptr<DirTreeNode> root, const std::string &rootPath,
@@ -242,40 +245,82 @@ bool ZipFile::IsEntrySizeValid(const ZipEntry &zipEntry) const
 
 bool ZipFile::IsRangeValid(uint64_t offset, uint64_t length) const
 {
-    return zipFileReader_ != nullptr && offset <= fileLength_ && length <= fileLength_ - offset &&
+    bool valid = zipFileReader_ != nullptr && offset <= fileLength_ && length <= fileLength_ - offset &&
         fileStartPos_ <= SIZE_MAX && offset <= SIZE_MAX - fileStartPos_ &&
         fileStartPos_ + offset <= zipFileReader_->GetFileLen() &&
         length <= zipFileReader_->GetFileLen() - (fileStartPos_ + offset);
+    if (!valid) {
+        uint64_t readerLen = (zipFileReader_ == nullptr) ? 0 : zipFileReader_->GetFileLen();
+        ABILITYBASE_LOGE("range invalid, offset: %{public}llu, length: %{public}llu, "
+            "fileLength: %{public}llu, fileStartPos: %{public}llu, readerLen: %{public}llu",
+            static_cast<unsigned long long>(offset), static_cast<unsigned long long>(length),
+            static_cast<unsigned long long>(fileLength_), static_cast<unsigned long long>(fileStartPos_),
+            static_cast<unsigned long long>(readerLen));
+    }
+    return valid;
 }
 
 bool ZipFile::ReadAt(uint64_t offset, void *buffer, size_t length) const
 {
-    return IsRangeValid(offset, length) && zipFileReader_->ReadBuffer(static_cast<uint8_t *>(buffer),
-        static_cast<size_t>(fileStartPos_ + offset), length);
+    if (!IsRangeValid(offset, length)) {
+        return false;
+    }
+    if (!zipFileReader_->ReadBuffer(static_cast<uint8_t *>(buffer),
+        static_cast<size_t>(fileStartPos_ + offset), length)) {
+        ABILITYBASE_LOGE("read buffer failed, offset: %{public}llu, length: %{public}zu",
+            static_cast<unsigned long long>(offset), length);
+        return false;
+    }
+    return true;
 }
 
 bool ZipFile::CheckZip64Locator(const Zip64EndLocator &locator, uint64_t locatorPos) const
 {
-    return locator.startDisk == 0 && locator.diskCount == 1 && locator.endDirOffset <= locatorPos &&
+    bool valid = locator.startDisk == 0 && locator.diskCount == 1 && locator.endDirOffset <= locatorPos &&
         sizeof(Zip64EndDir) <= locatorPos - locator.endDirOffset;
+    if (!valid) {
+        ABILITYBASE_LOGE("bad zip64 locator, startDisk: %{public}u, diskCount: %{public}u, "
+            "endDirOffset: %{public}llu, locatorPos: %{public}llu", locator.startDisk, locator.diskCount,
+            static_cast<unsigned long long>(locator.endDirOffset), static_cast<unsigned long long>(locatorPos));
+    }
+    return valid;
 }
 
 bool ZipFile::CheckZip64EndDir(const Zip64EndDir &zip64, uint64_t endDirOffset, uint64_t locatorPos) const
 {
-    return zip64.signature == ZIP64_EOCD_SIGNATURE &&
+    bool valid = zip64.signature == ZIP64_EOCD_SIGNATURE &&
         zip64.recordSize >= sizeof(zip64) - ZIP64_EOCD_FIXED_PART_SIZE &&
         zip64.recordSize == locatorPos - endDirOffset - ZIP64_EOCD_FIXED_PART_SIZE &&
         zip64.numDisk == 0 &&
         zip64.startDiskOfCentralDir == 0 && zip64.totalEntriesInThisDisk == zip64.totalEntries;
+    if (!valid) {
+        ABILITYBASE_LOGE("bad zip64 end dir, signature: %{public}u, recordSize: %{public}llu, "
+            "expectedSize: %{public}llu, numDisk: %{public}u, entries: %{public}llu/%{public}llu",
+            zip64.signature, static_cast<unsigned long long>(zip64.recordSize),
+            static_cast<unsigned long long>(locatorPos - endDirOffset - ZIP64_EOCD_FIXED_PART_SIZE),
+            zip64.numDisk, static_cast<unsigned long long>(zip64.totalEntriesInThisDisk),
+            static_cast<unsigned long long>(zip64.totalEntries));
+    }
+    return valid;
 }
 
 bool ZipFile::MatchLegacyEndDir(const Zip64EndDir &zip64) const
 {
-    return (endDir_.totalEntries == UINT16_MAX || endDir_.totalEntries == zip64.totalEntries) &&
+    bool valid = (endDir_.totalEntries == UINT16_MAX || endDir_.totalEntries == zip64.totalEntries) &&
         (endDir_.totalEntriesInThisDisk == UINT16_MAX ||
         endDir_.totalEntriesInThisDisk == zip64.totalEntriesInThisDisk) &&
         (endDir_.sizeOfCentralDir == UINT32_MAX || endDir_.sizeOfCentralDir == zip64.sizeOfCentralDir) &&
         (endDir_.offset == UINT32_MAX || endDir_.offset == zip64.offset);
+    if (!valid) {
+        ABILITYBASE_LOGE("zip64 end dir conflicts with eocd, entries: %{public}u/%{public}llu, "
+            "entriesInThisDisk: %{public}u/%{public}llu, sizeOfCentralDir: %{public}u/%{public}llu, "
+            "offset: %{public}u/%{public}llu", endDir_.totalEntries,
+            static_cast<unsigned long long>(zip64.totalEntries), endDir_.totalEntriesInThisDisk,
+            static_cast<unsigned long long>(zip64.totalEntriesInThisDisk), endDir_.sizeOfCentralDir,
+            static_cast<unsigned long long>(zip64.sizeOfCentralDir), endDir_.offset,
+            static_cast<unsigned long long>(zip64.offset));
+    }
+    return valid;
 }
 
 bool ZipFile::ParseZip64EndDirectory(uint64_t eocdPos, uint64_t &directoryEnd)
@@ -855,54 +900,57 @@ size_t ZipFile::GetLocalHeaderSize(const uint16_t nameSize, const uint16_t extra
     return sizeof(LocalHeader) + nameSize + extraSize;
 }
 
-bool ZipFile::ReadLocalSizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
-    uint64_t &uncompressedSize, bool &usesZip64Size) const
+bool ZipFile::ResolveLocalSizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
+    uint64_t &uncompressedSize) const
 {
-    compressedSize = header.compressedSize;
-    uncompressedSize = header.uncompressedSize;
-    usesZip64Size = false;
-    size_t headerSize = GetLocalHeaderSize(header.nameSize, header.extraSize);
-    if (!IsRangeValid(offset, headerSize)) {
+    if (!HasZip64SizeField(header)) {
+        compressedSize = header.compressedSize;
+        uncompressedSize = header.uncompressedSize;
+        return true;
+    }
+    return ReadLocalZip64Sizes(offset, header, compressedSize, uncompressedSize);
+}
+
+bool ZipFile::ReadLocalZip64Sizes(uint64_t offset, const LocalHeader &header, uint64_t &compressedSize,
+    uint64_t &uncompressedSize) const
+{
+    if (!IsRangeValid(offset, GetLocalHeaderSize(header.nameSize, header.extraSize))) {
+        ABILITYBASE_LOGE("local header out of range, offset: %{public}llu, extraSize: %{public}u",
+            static_cast<unsigned long long>(offset), header.extraSize);
         return false;
     }
-    bool hasZip64UncompressedSize = header.uncompressedSize == UINT32_MAX;
-    bool hasZip64CompressedSize = header.compressedSize == UINT32_MAX;
-    bool needsZip64Extra = hasZip64UncompressedSize || hasZip64CompressedSize;
+    if (!HasZip64SizeField(header)) {
+        return true;
+    }
+    const bool hasZip64UncompressedSize = (header.uncompressedSize == UINT32_MAX);
+    const bool hasZip64CompressedSize = (header.compressedSize == UINT32_MAX);
     if (header.extraSize == 0) {
-        if (needsZip64Extra) {
-            ABILITYBASE_LOGE("zip64 size fields need extra, but extraSize is 0");
-            return false;
-        }
-        return true;
-    }
-    auto extra = std::make_unique<uint8_t[]>(header.extraSize);
-    if (!ReadAt(offset + sizeof(LocalHeader) + header.nameSize, extra.get(), header.extraSize)) {
+        ABILITYBASE_LOGE("zip64 size fields need extra, but extraSize is 0");
         return false;
     }
-    const uint8_t *zip64 = nullptr;
-    size_t length = 0;
-    if (!FindZip64Extra(extra.get(), header.extraSize, zip64, length)) {
-        return !needsZip64Extra && !(header.flags & FLAG_DATA_DESC);
-    }
-    if (!needsZip64Extra) {
-        usesZip64Size = zip64 != nullptr && length >= sizeof(uint64_t);
-        return true;
-    }
-    if (zip64 == nullptr) {
+    auto extraField = std::make_unique<uint8_t[]>(header.extraSize);
+    if (!ReadAt(offset + GetLocalHeaderSize(header.nameSize, 0), extraField.get(), header.extraSize)) {
+        ABILITYBASE_LOGE("read local extra failed, offset: %{public}llu, extraSize: %{public}u",
+            static_cast<unsigned long long>(offset), header.extraSize);
         return false;
     }
+    const uint8_t *zip64Extra = nullptr;
+    size_t zip64ExtraLength = 0;
+    FindZip64Extra(extraField.get(), header.extraSize, zip64Extra, zip64ExtraLength);
     // Each sentinel size adds one 8-byte value to the zip64 extra.
-    size_t requiredLength = (hasZip64UncompressedSize + hasZip64CompressedSize) * sizeof(uint64_t);
-    if (length < requiredLength) {
+    size_t requiredExtraBytes = (hasZip64UncompressedSize + hasZip64CompressedSize) * sizeof(uint64_t);
+    if (zip64Extra == nullptr || zip64ExtraLength < requiredExtraBytes) {
+        ABILITYBASE_LOGE("zip64 extra missing or too short, offset: %{public}llu, need: %{public}zu, "
+            "actual: %{public}zu", static_cast<unsigned long long>(offset), requiredExtraBytes, zip64ExtraLength);
         return false;
     }
-    usesZip64Size = true;
+    const uint8_t *cursor = zip64Extra;
     if (hasZip64UncompressedSize) {
-        uncompressedSize = ReadLittleEndian(zip64, sizeof(uint64_t));
-        zip64 += sizeof(uint64_t);
+        uncompressedSize = ReadLittleEndian(cursor, sizeof(uint64_t));
+        cursor += sizeof(uint64_t);
     }
     if (hasZip64CompressedSize) {
-        compressedSize = ReadLittleEndian(zip64, sizeof(uint64_t));
+        compressedSize = ReadLittleEndian(cursor, sizeof(uint64_t));
     }
     return true;
 }
@@ -910,19 +958,6 @@ bool ZipFile::ReadLocalSizes(uint64_t offset, const LocalHeader &header, uint64_
 bool ZipFile::ReadDataDesc(const ZipEntry &zipEntry, uint64_t descPos, uint32_t &crc,
     uint64_t &compressedSize, uint64_t &uncompressedSize) const
 {
-    if (zipEntry.usesZip64Size) {
-        Zip64DataDesc descriptor;
-        if (!ReadAt(descPos, &descriptor, sizeof(descriptor)) ||
-            descriptor.signature != DATA_DESC_SIGNATURE) {
-            ABILITYBASE_LOGE("bad data descriptor, entry: %{public}s, descPos: %{public}llu",
-                zipEntry.fileName.c_str(), static_cast<unsigned long long>(descPos));
-            return false;
-        }
-        crc = descriptor.crc;
-        compressedSize = descriptor.compressedSize;
-        uncompressedSize = descriptor.uncompressedSize;
-        return true;
-    }
     DataDesc descriptor;
     if (!ReadAt(descPos, &descriptor, sizeof(descriptor)) || descriptor.signature != DATA_DESC_SIGNATURE) {
         ABILITYBASE_LOGE("bad data descriptor, entry: %{public}s, descPos: %{public}llu",
@@ -940,12 +975,12 @@ bool ZipFile::CheckDataDesc(const ZipEntry &zipEntry, const LocalHeader &localHe
     uint32_t crcLocal = 0;
     uint64_t compressedLocal = 0;
     uint64_t uncompressedLocal = 0;
-    bool usesZip64Size = false;
-    if (!ReadLocalSizes(zipEntry.localHeaderOffset, localHeader, compressedLocal, uncompressedLocal,
-        usesZip64Size)) {
+    if (!ResolveLocalSizes(zipEntry.localHeaderOffset, localHeader, compressedLocal, uncompressedLocal)) {
+        ABILITYBASE_LOGE("read local sizes failed, entry: %{public}s", zipEntry.fileName.c_str());
         return false;
     }
 
+    // The packer never sets bit 3 on zip64 entries: their sizes come from the extra field only.
     if (localHeader.flags & FLAG_DATA_DESC) {  // use data desc
         uint64_t dataPos = zipEntry.localHeaderOffset + GetLocalHeaderSize(localHeader.nameSize, localHeader.extraSize);
         if (!IsRangeValid(dataPos, zipEntry.compressedSize)) {
@@ -1386,8 +1421,8 @@ ConsistencyResult ZipFile::IsEntryDataConsistent(const std::string &fileName) co
         }
         uint64_t compressedSize = 0;
         uint64_t uncompressedSize = 0;
-        bool usesZip64Size = false;
-        if (!ReadLocalSizes(currentOffset, header, compressedSize, uncompressedSize, usesZip64Size)) {
+        if (!ResolveLocalSizes(currentOffset, header, compressedSize, uncompressedSize)) {
+            ABILITYBASE_LOGE("read local sizes failed, entry: %{public}s", fileName.c_str());
             return ConsistencyResult::READ_ERROR;
         }
         uint64_t dataOffset = currentOffset + GetLocalHeaderSize(header.nameSize, header.extraSize);
