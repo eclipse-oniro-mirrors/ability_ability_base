@@ -919,9 +919,6 @@ bool ZipFile::ReadLocalZip64Sizes(uint64_t offset, const LocalHeader &header, ui
             static_cast<unsigned long long>(offset), header.extraSize);
         return false;
     }
-    if (!HasZip64SizeField(header)) {
-        return true;
-    }
     const bool hasZip64UncompressedSize = (header.uncompressedSize == UINT32_MAX);
     const bool hasZip64CompressedSize = (header.compressedSize == UINT32_MAX);
     if (header.extraSize == 0) {
