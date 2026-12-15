@@ -14,6 +14,8 @@
  */
 
 #include "operation.h"
+
+#include "ability_base_log_wrapper.h"
 #include "parcel_macro_base.h"
 using namespace OHOS::AppExecFwk;
 namespace OHOS {
@@ -322,6 +324,11 @@ bool Operation::ReadFromParcel(Parcel &parcel)
     // uri_
     int32_t empty = VALUE_NULL;
     if (!parcel.ReadInt32(empty)) {
+        return false;
+    }
+
+    if (empty != VALUE_NULL && empty != VALUE_OBJECT) {
+        ABILITYBASE_LOGE("invalid uri existence tag: %{public}d", empty);
         return false;
     }
 

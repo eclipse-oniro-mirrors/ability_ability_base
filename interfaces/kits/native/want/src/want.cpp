@@ -2205,6 +2205,10 @@ bool Want::ReadUri(Parcel &parcel)
     if (!parcel.ReadInt32(empty)) {
         return false;
     }
+    if (empty != VALUE_NULL && empty != VALUE_OBJECT) {
+        ABILITYBASE_LOGE("invalid uri existence tag: %{public}d", empty);
+        return false;
+    }
     if (empty == VALUE_OBJECT) {
         if (parameters_.CheckNeedExpansion()) {
             SetUri(parcel.ReadString());
@@ -2222,6 +2226,10 @@ bool Want::ReadEntities(Parcel &parcel)
     std::vector<std::string> entities;
     int empty = VALUE_NULL;
     if (!parcel.ReadInt32(empty)) {
+        return false;
+    }
+    if (empty != VALUE_NULL && empty != VALUE_OBJECT) {
+        ABILITYBASE_LOGE("invalid entities existence tag: %{public}d", empty);
         return false;
     }
     if (empty == VALUE_OBJECT) {
@@ -2249,6 +2257,11 @@ bool Want::ReadElement(Parcel &parcel)
         return false;
     }
 
+    if (empty != VALUE_NULL && empty != VALUE_OBJECT) {
+        ABILITYBASE_LOGE("invalid element existence tag: %{public}d", empty);
+        return false;
+    }
+
     if (empty == VALUE_OBJECT) {
         auto element = parcel.ReadParcelable<ElementName>();
         if (element != nullptr) {
@@ -2266,6 +2279,11 @@ bool Want::ReadParameters(Parcel &parcel)
 {
     int empty = VALUE_NULL;
     if (!parcel.ReadInt32(empty)) {
+        return false;
+    }
+
+    if (empty != VALUE_NULL && empty != VALUE_OBJECT) {
+        ABILITYBASE_LOGE("invalid parameters existence tag: %{public}d", empty);
         return false;
     }
 
