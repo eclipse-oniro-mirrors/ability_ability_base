@@ -125,10 +125,10 @@ HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_SingleZip64Size_001, TestSize.Level1
     checkSingleSize(false);
 }
 
-HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_NonZip64Extra_001, TestSize.Level1)
+HWTEST_F(ExtractorTest, ResolveLocalSizes_NonZip64Extra_001, TestSize.Level1)
 {
     // A local extra field that holds no zip64 entry (here a UT field 0x5455) must not fail the
-    // entry: sizes come from the 32-bit header fields, the zip64 reader must leave them untouched.
+    // entry: sizes come from the 32-bit header fields, ResolveLocalSizes must leave them untouched.
     auto reader = std::make_shared<MemoryZipFileReader>();
     ZipFile zipFile("");
     zipFile.zipFileReader_ = reader;
@@ -152,7 +152,7 @@ HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_NonZip64Extra_001, TestSize.Level1)
 
     uint64_t compressedSize = header.compressedSize;
     uint64_t uncompressedSize = header.uncompressedSize;
-    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+    EXPECT_TRUE(zipFile.ResolveLocalSizes(0, header, compressedSize, uncompressedSize));
     EXPECT_EQ(compressedSize, 200);
     EXPECT_EQ(uncompressedSize, 100);
 }
@@ -1191,7 +1191,7 @@ HWTEST_F(ExtractorTest, EntrySizeOver4GB_HugeDeclared_Rejected_001, TestSize.Lev
 /*
  * Coverage: local extra field handling (tail padding / truncated field / sentinel without extra).
  */
-HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTailPadding_001, TestSize.Level1)
+HWTEST_F(ExtractorTest, ResolveLocalSizes_ExtraTailPadding_001, TestSize.Level1)
 {
     auto reader = std::make_shared<MemoryZipFileReader>();
     ZipFile zipFile("");
@@ -1208,12 +1208,12 @@ HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTailPadding_001, TestSize.Level
 
     uint64_t compressedSize = header.compressedSize;
     uint64_t uncompressedSize = header.uncompressedSize;
-    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+    EXPECT_TRUE(zipFile.ResolveLocalSizes(0, header, compressedSize, uncompressedSize));
     EXPECT_EQ(compressedSize, 20U);
     EXPECT_EQ(uncompressedSize, 10U);
 }
 
-HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTruncated_001, TestSize.Level1)
+HWTEST_F(ExtractorTest, ResolveLocalSizes_ExtraTruncated_001, TestSize.Level1)
 {
     auto reader = std::make_shared<MemoryZipFileReader>();
     ZipFile zipFile("");
@@ -1233,7 +1233,7 @@ HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_ExtraTruncated_001, TestSize.Level1)
 
     uint64_t compressedSize = header.compressedSize;
     uint64_t uncompressedSize = header.uncompressedSize;
-    EXPECT_TRUE(zipFile.ReadLocalZip64Sizes(0, header, compressedSize, uncompressedSize));
+    EXPECT_TRUE(zipFile.ResolveLocalSizes(0, header, compressedSize, uncompressedSize));
 }
 
 HWTEST_F(ExtractorTest, ReadLocalZip64Sizes_SentinelNoExtra_001, TestSize.Level1)
