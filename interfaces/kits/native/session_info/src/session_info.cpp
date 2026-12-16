@@ -58,7 +58,7 @@ bool SessionInfo::Marshalling(Parcel& parcel) const
     if (!DoMarshallingEight(parcel)) {
         return false;
     }
-    return DoMarshallingNine(parcel);
+    return true;
 }
 
 sptr<SessionInfo> SessionInfo::Clone() const
@@ -479,11 +479,6 @@ SessionInfo* SessionInfo::Unmarshalling(Parcel& parcel)
         delete info;
         return nullptr;
     }
-    if (ReadParcelFour(info, parcel) == nullptr) {
-        ABILITYBASE_LOGE("Read parcel four failed");
-        delete info;
-        return nullptr;
-    }
     return info;
 }
 
@@ -616,30 +611,6 @@ SessionInfo* SessionInfo::ReadParcelThree(SessionInfo* info, Parcel& parcel)
     }
     info->originalCallerInfo.persistentId = persistentId;
     info->callerPersistentId = callerPersistentId;
-    return info;
-}
-
-bool SessionInfo::DoMarshallingNine(Parcel& parcel) const
-{
-    if (!parcel.WriteInt32(windowSceneId)) {
-        ABILITYBASE_LOGE("Write window scene id failed");
-        return false;
-    }
-    return true;
-}
-
-SessionInfo* SessionInfo::ReadParcelFour(SessionInfo* info, Parcel& parcel)
-{
-    if (info == nullptr) {
-        ABILITYBASE_LOGE("ReadParcelFour: null info");
-        return nullptr;
-    }
-    int32_t windowSceneId = 0;
-    if (!parcel.ReadInt32(windowSceneId)) {
-        ABILITYBASE_LOGE("Read window scene id failed");
-        return nullptr;
-    }
-    info->windowSceneId = windowSceneId;
     return info;
 }
 }  // namespace AAFwk
